@@ -11,7 +11,7 @@ from pathlib import Path
 import user_config
 from nasani import seo_data, seo_detector
 from nasani.browser_manager import validate_profile
-from nasani.config import load_seo_data, load_site_config
+from nasani.config import is_within_admin_url, load_seo_data, load_site_config
 from nasani.main import main as menu_main
 from nasani.report_manager import save_report
 from nasani.seo_report import save_report as save_json_report
@@ -42,14 +42,38 @@ class SeoToolsTests(unittest.TestCase):
         })
         self.assertIs(seo_data.SEO_DATA, user_config.SEO_DATA)
 
-    def test_user_config_rejects_invalid_urls_and_seo_values(self):
+    def test_user_config_accepts_http_and_rejects_invalid_urls_and_seo_values(self):
         with patch.object(user_config, "WEBSITE_URL", "http://insecure.example"):
+            site = load_site_config()
+            self.assertEqual(site["website_url"], "http://insecure.example")
+            self.assertEqual(site["admin_url"], "http://insecure.example/admin")
+
+        with patch.object(user_config, "WEBSITE_URL", "ftp://insecure.example"):
             with self.assertRaisesRegex(ValueError, "WEBSITE_URL"):
                 load_site_config()
-
         with patch.object(user_config, "SEO_DATA", {"seo_title": ""}):
             with self.assertRaisesRegex(ValueError, "SEO_DATA"):
                 load_seo_data()
+
+    def test_http_admin_scope_uses_http_origin(self):
+        with patch.object(
+            user_config,
+            "WEBSITE_URL",
+            "http://nasani.example/deployment",
+        ):
+            site = load_site_config()
+            self.assertTrue(
+                is_within_admin_url(
+                    "http://nasani.example/deployment/admin/products",
+                    site["admin_url"],
+                )
+            )
+            self.assertFalse(
+                is_within_admin_url(
+                    "https://nasani.example/deployment/admin/products",
+                    site["admin_url"],
+                )
+            )
 
     def test_user_config_uses_explicit_admin_and_login_urls(self):
         with (

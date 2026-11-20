@@ -1,7 +1,7 @@
 """Cài đặt website và nội dung SEO dành cho người dùng."""
 
 # URL website chính, không thêm /admin.
-WEBSITE_URL = "https://2tskinbar.com"
+WEBSITE_URL = "http://aodaihongphuc.com"
 
 # Để trống để mở trang quản trị và đăng nhập thủ công nếu cần.
 LOGIN_URL = ""
@@ -10,15 +10,15 @@ LOGIN_URL = ""
 ADMIN_URL = ""
 
 SEO_DATA = {
-    "seo_title": "Triệt lông Phú Nhuận | Chăm sóc da Phú Nhuận | 2T Skinbar",
+    "seo_title": "Áo dài Lê Văn Sỹ | Tiệm áo dài đẹp Phú Nhuận | Áo dài Hồng Phúc",
     "seo_keywords": (
-        "triệt lông phú nhuận, chăm sóc da phú nhuận, dịch vụ triệt lông, "
-        "2t skinbar phú nhuận"
+        "áo dài lê văn sỹ, tiệm áo dài đẹp phú nhuận, "
+        "cơ sở áo dài đẹp phú nhuận, áo dài hồng phúc phú nhuận"
     ),
     "seo_description": (
-        "Triệt lông phú nhuận tại 2T Skinbar giúp làn da mịn màng, sạch lông "
-        "và tự tin hơn với liệu trình chăm sóc chuyên nghiệp. Phục vụ khách "
-        "hàng tại Phú Nhuận và khu vực lân cận TP.HCM."
+        "Áo dài Lê Văn Sỹ tại Áo dài Hồng Phúc mang đến những mẫu áo dài "
+        "đẹp, đa dạng kiểu dáng, phù hợp nhiều dịp. Khám phá địa chỉ tiệm "
+        "áo dài tại Phú Nhuận, TP.HCM."
     ),
-    "primary_keyword": "triệt lông phú nhuận",
+    "primary_keyword": "áo dài lê văn sỹ",
 }

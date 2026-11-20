@@ -8,6 +8,8 @@ from pathlib import Path
 from openpyxl import load_workbook
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 
+from .config import load_site_config
+
 
 # =========================
 # CAU HINH
@@ -17,11 +19,6 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 EXCEL_FILE = BASE_DIR / "products.xlsx"
 PROFILE_DIR = BASE_DIR / "browser_profile"
 REPORT_FILE = BASE_DIR / "import_report.csv"
-
-LOGIN_URL = (
-    "https://demo44.nasanivietnam.net/2026/thang10/"
-    "beauutypharma_1783126w/admin/user/login"
-)
 
 # None = chay tat ca san pham
 # So 1 = chi thu 1 san pham
@@ -478,6 +475,7 @@ def main():
     print(f"Bao cao: {REPORT_FILE}")
 
     results = []
+    site = load_site_config()
 
     with sync_playwright() as playwright:
         context = playwright.chromium.launch_persistent_context(
@@ -487,7 +485,10 @@ def main():
         )
 
         page = context.pages[0] if context.pages else context.new_page()
-        page.goto(LOGIN_URL, wait_until="domcontentloaded")
+        page.goto(
+            site["login_url"] or site["admin_url"],
+            wait_until="domcontentloaded",
+        )
 
         print("\nBUOC CHUAN BI:")
         print("1. Dang nhap admin neu duoc yeu cau.")

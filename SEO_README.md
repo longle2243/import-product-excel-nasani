@@ -11,6 +11,9 @@
 - `nasani/seo_updater.py` có chế độ UPDATE được bảo vệ bằng xác
   nhận rõ ràng. CLI bên dưới không gọi UPDATE.
 - Website và dữ liệu SEO được đọc từ `user_config.py` ở thư mục gốc.
+- `WEBSITE_URL`, `ADMIN_URL` và `LOGIN_URL` hỗ trợ cả HTTP lẫn HTTPS. Website
+  chưa có SSL cần dùng `http://` nhất quán cho các URL cấu hình; kết nối HTTP
+  không mã hóa, nên ưu tiên HTTPS khi website hỗ trợ.
 
 ## Chạy tại máy có profile
 

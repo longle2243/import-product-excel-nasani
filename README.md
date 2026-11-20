@@ -4,6 +4,7 @@
 
 1. Mở file `user_config.py` ở thư mục gốc.
 2. Nhập website vào `WEBSITE_URL` (chỉ cần URL website, không thêm `/admin`).
+   Website có SSL dùng `https://`; website chưa có SSL dùng `http://`.
 3. Nhập nội dung vào 4 trường trong `SEO_DATA`.
 4. Lưu file. Nếu website có URL đăng nhập riêng, khai báo `LOGIN_URL`; để trống
    nếu chưa biết, chương trình sẽ mở khu vực quản trị và không tự đoán URL đăng nhập.
@@ -14,7 +15,10 @@
 8. Xem báo cáo SCAN trước. Chỉ xác nhận UPDATE nếu nội dung và phạm vi đúng.
 
 Nếu trang quản trị không nằm tại `<WEBSITE_URL>/admin`, có thể khai báo `ADMIN_URL`
-trong cùng file cấu hình. Không nhập mật khẩu vào file cấu hình hoặc Terminal.
+trong cùng file cấu hình và cùng giao thức với `WEBSITE_URL`. Chức năng nhập sản
+phẩm và SEO sẽ mở `LOGIN_URL` (nếu khai báo) hoặc `ADMIN_URL`. HTTP không mã hóa
+kết nối; chỉ sử dụng trên website đáng tin cậy và ưu tiên bật SSL. Không nhập mật
+khẩu vào file cấu hình hoặc Terminal.
 
 Nếu macOS chặn lần mở đầu, nhấp chuột phải vào `run_nasani.command` và chọn **Mở**.
 

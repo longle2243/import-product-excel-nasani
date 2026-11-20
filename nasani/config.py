@@ -11,9 +11,9 @@ SEO_KEYS = {
 }
 
 
-def _normalized_https_url(value, label):
+def _normalized_site_url(value, label):
     if not isinstance(value, str) or not value.strip():
-        raise ValueError("{} phải là URL HTTPS hợp lệ.".format(label))
+        raise ValueError("{} phải là URL HTTP hoặc HTTPS hợp lệ.".format(label))
 
     try:
         parsed = urlsplit(value.strip())
@@ -21,7 +21,7 @@ def _normalized_https_url(value, label):
     except ValueError as error:
         raise ValueError("{} không phải URL hợp lệ.".format(label)) from error
     if (
-        parsed.scheme.lower() != "https"
+        parsed.scheme.lower() not in {"http", "https"}
         or not parsed.hostname
         or parsed.username
         or parsed.password
@@ -29,20 +29,21 @@ def _normalized_https_url(value, label):
         or parsed.fragment
     ):
         raise ValueError(
-            "{} phải bắt đầu bằng https:// và không có thông tin đăng nhập, "
-            "query hoặc fragment.".format(label)
+            "{} phải bắt đầu bằng http:// hoặc https:// và không có thông tin "
+            "đăng nhập, query hoặc fragment.".format(label)
         )
+    scheme = parsed.scheme.lower()
     hostname = parsed.hostname.lower()
     netloc = "[{}]".format(hostname) if ":" in hostname else hostname
     if port is not None:
         netloc = "{}:{}".format(netloc, port)
     path = parsed.path.rstrip("/")
-    return urlunsplit(("https", netloc, path, "", ""))
+    return urlunsplit((scheme, netloc, path, "", ""))
 
 
 def _origin(url):
     parsed = urlsplit(url)
-    port = parsed.port or 443
+    port = parsed.port or (80 if parsed.scheme.lower() == "http" else 443)
     return parsed.scheme.lower(), parsed.hostname.lower(), port
 
 
@@ -56,7 +57,7 @@ def load_site_config():
             "Không tìm thấy user_config.py ở thư mục gốc dự án."
         ) from error
 
-    website_url = _normalized_https_url(
+    website_url = _normalized_site_url(
         getattr(user_config, "WEBSITE_URL", None),
         "WEBSITE_URL",
     )
@@ -64,7 +65,7 @@ def load_site_config():
     if not isinstance(configured_admin_url, str):
         raise ValueError("ADMIN_URL phải là chuỗi hoặc để trống.")
     admin_url = (
-        _normalized_https_url(configured_admin_url.strip(), "ADMIN_URL")
+        _normalized_site_url(configured_admin_url.strip(), "ADMIN_URL")
         if configured_admin_url.strip()
         else website_url + "/admin"
     )
@@ -77,7 +78,7 @@ def load_site_config():
     if not isinstance(configured_login_url, str):
         raise ValueError("LOGIN_URL phải là chuỗi hoặc để trống.")
     login_url = (
-        _normalized_https_url(configured_login_url.strip(), "LOGIN_URL")
+        _normalized_site_url(configured_login_url.strip(), "LOGIN_URL")
         if configured_login_url.strip()
         else ""
     )
@@ -128,7 +129,7 @@ def is_within_admin_url(url, admin_url):
         admin_origin = _origin(admin_url)
     except (AttributeError, TypeError, ValueError):
         return False
-    if target.scheme.lower() != "https" or target_origin != admin_origin:
+    if target_origin != admin_origin:
         return False
 
     admin_path = admin.path.rstrip("/") or "/"
