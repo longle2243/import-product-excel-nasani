@@ -54,6 +54,16 @@ def normalize_text(value):
     return re.sub(r"\s+", " ", value).strip()
 
 
+def normalize_header(value):
+    value = str(value or "").strip().lower().replace("đ", "d")
+    value = unicodedata.normalize("NFD", value)
+    value = "".join(
+        char for char in value
+        if unicodedata.category(char) != "Mn"
+    )
+    return re.sub(r"[^a-z0-9]+", "", value)
+
+
 def make_slug(value):
     value = str(value or "").strip().lower()
     value = value.replace("đ", "d")
@@ -72,9 +82,9 @@ def text_or_space(value):
     return str(value).strip()
 
 
-def price_to_text(value):
+def price_to_text(value, default=""):
     if value is None or str(value).strip() == "":
-        return ""
+        return default
 
     if isinstance(value, bool):
         raise ValueError("Gia khong hop le")
@@ -117,23 +127,39 @@ def read_products():
     for col in range(1, sheet.max_column + 1):
         header = sheet.cell(1, col).value
         if header is not None:
-            headers[str(header).strip().lower()] = col
+            headers[normalize_header(header)] = col
 
-    required = [
-        "name",
-        "slug",
-        "category_level_1",
-        "description",
-        "content",
-        "regular_price",
-        "sale_price",
+    new_required = [
+        normalize_header("Danh mục"),
+        normalize_header("Tên món (VN)"),
+        normalize_header("Tên món (EN)"),
+        normalize_header("Tên món (CN)"),
+        normalize_header("Giá (VNĐ)"),
+    ]
+    old_required = [
+        normalize_header(name) for name in [
+            "name",
+            "slug",
+            "category_level_1",
+            "description",
+            "content",
+            "regular_price",
+            "sale_price",
+        ]
     ]
 
-    missing = [name for name in required if name not in headers]
-    if missing:
+    if all(name in headers for name in new_required):
+        schema = "new"
+    elif all(name in headers for name in old_required):
+        schema = "old"
+    else:
+        missing = [
+            name for name in new_required
+            if name not in headers
+        ]
         workbook.close()
         raise ValueError(
-            "Excel thieu cot: " + ", ".join(missing)
+            "Excel thieu cot schema moi: " + ", ".join(missing)
         )
 
     products = []
@@ -144,45 +170,114 @@ def read_products():
                 row_num, headers[column_name]
             ).value
 
-        name = text_or_space(get_value("name"))
+        if schema == "new":
+            row_values = [
+                get_value(name) for name in new_required
+            ]
+        else:
+            row_values = [
+                get_value(name) for name in old_required
+            ]
 
-        if name.strip() == "":
+        if all(
+            value is None or str(value).strip() == ""
+            for value in row_values
+        ):
             continue
 
-        raw_slug = get_value("slug")
-        slug = str(raw_slug).strip() if raw_slug else ""
-        if not slug:
-            slug = make_slug(name)
+        if schema == "new":
+            category_name = str(
+                get_value(normalize_header("Danh mục")) or ""
+            ).strip()
+            name_vi = str(
+                get_value(normalize_header("Tên món (VN)")) or ""
+            ).strip()
+            name_en = str(
+                get_value(normalize_header("Tên món (EN)")) or ""
+            ).strip()
+            name_cn = str(
+                get_value(normalize_header("Tên món (CN)")) or ""
+            ).strip()
 
-        category_name = str(
-            get_value("category_level_1") or ""
-        ).strip()
-        category_value = CATEGORY_MAP.get(
-            normalize_text(category_name),
-            DEFAULT_CATEGORY
-        )
+            required_values = {
+                "Danh mục": category_name,
+                "Tên món (VN)": name_vi,
+                "Tên món (EN)": name_en,
+                "Tên món (CN)": name_cn,
+            }
+            missing_values = [
+                label for label, value in required_values.items()
+                if not value
+            ]
+            if missing_values:
+                raise ValueError(
+                    f"Dong {row_num} thieu truong bat buoc: "
+                    + ", ".join(missing_values)
+                )
 
-        if category_name and category_value == DEFAULT_CATEGORY:
-            print(
-                f"CANH BAO: San pham '{name}' se giu danh muc mac dinh "
-                f"(khong tim thay danh muc khop: '{category_name}')."
+            products.append({
+                "excel_row": row_num,
+                "schema": schema,
+                "name": name_vi,
+                "name_vi": name_vi,
+                "name_en": name_en,
+                "name_cn": name_cn,
+                "slug": make_slug(name_vi),
+                "category_name": category_name,
+                "category_value": None,
+                "regular_price": price_to_text(
+                    get_value(normalize_header("Giá (VNĐ)")),
+                    default="000"
+                ),
+                "sale_price": "000",
+            })
+        else:
+            name = text_or_space(
+                get_value(normalize_header("name"))
             )
 
-        products.append({
-            "excel_row": row_num,
-            "name": name,
-            "slug": slug,
-            "category_name": category_name,
-            "category_value": category_value,
-            "description": text_or_space(get_value("description")),
-            "content": text_or_space(get_value("content")),
-            "regular_price": price_to_text(
-                get_value("regular_price")
-            ),
-            "sale_price": price_to_text(
-                get_value("sale_price")
-            ),
-        })
+            if name.strip() == "":
+                continue
+
+            raw_slug = get_value(normalize_header("slug"))
+            slug = str(raw_slug).strip() if raw_slug else ""
+            if not slug:
+                slug = make_slug(name)
+
+            category_name = str(
+                get_value(normalize_header("category_level_1")) or ""
+            ).strip()
+            category_value = CATEGORY_MAP.get(
+                normalize_text(category_name),
+                DEFAULT_CATEGORY
+            )
+
+            if category_name and category_value == DEFAULT_CATEGORY:
+                print(
+                    f"CANH BAO: San pham '{name}' se giu danh muc mac dinh "
+                    f"(khong tim thay danh muc khop: '{category_name}')."
+                )
+
+            products.append({
+                "excel_row": row_num,
+                "schema": schema,
+                "name": name,
+                "slug": slug,
+                "category_name": category_name,
+                "category_value": category_value,
+                "description": text_or_space(
+                    get_value(normalize_header("description"))
+                ),
+                "content": text_or_space(
+                    get_value(normalize_header("content"))
+                ),
+                "regular_price": price_to_text(
+                    get_value(normalize_header("regular_price"))
+                ),
+                "sale_price": price_to_text(
+                    get_value(normalize_header("sale_price"))
+                ),
+            })
 
     workbook.close()
 
@@ -252,6 +347,14 @@ def form_is_ready(page):
             state="visible",
             timeout=3000
         )
+        language_tab(page, "Tiếng Anh").wait_for(
+            state="visible",
+            timeout=3000
+        )
+        language_tab(page, "Tiếng Trung").wait_for(
+            state="visible",
+            timeout=3000
+        )
         return True
     except PlaywrightTimeoutError:
         return False
@@ -284,6 +387,46 @@ def fill_text(page, selector, value):
     locator.fill(value)
 
 
+def language_tab(page, label):
+    return page.locator(
+        "a, button, [role='tab']"
+    ).filter(
+        has_text=re.compile(
+            r"^\s*" + re.escape(label) + r"\s*$"
+        )
+    ).first
+
+
+def switch_language_tab(page, label, target_selector):
+    tab = language_tab(page, label)
+    tab.wait_for(state="visible", timeout=10000)
+    tab.click(timeout=5000)
+    page.locator(target_selector).first.wait_for(
+        state="visible",
+        timeout=10000,
+    )
+
+
+def select_category_by_label(page, label):
+    container = page.locator(
+        "#select2-id_list-container"
+    )
+    container.wait_for(state="visible", timeout=10000)
+    container.click(timeout=5000)
+
+    search = page.locator(
+        "input.select2-search__field:visible"
+    ).first
+    search.wait_for(state="visible", timeout=10000)
+    search.fill(label)
+
+    option = page.locator(
+        ".select2-results__option"
+    ).filter(has_text=label).first
+    option.wait_for(state="visible", timeout=10000)
+    option.click(timeout=5000)
+
+
 def fill_content_editor(page, value):
     iframe_body = page.locator(
         'iframe[title*="contentvi"]'
@@ -305,8 +448,6 @@ def fill_content_editor(page, value):
 def fill_price(page, selector, value):
     locator = page.locator(selector).first
     locator.wait_for(state="visible", timeout=10000)
-
-    # Gia trong Excel rong thi de trong, khong dien so 0
     locator.fill(value)
 
 
@@ -316,18 +457,32 @@ def fill_product_form(page, product):
         timeout=10000
     )
 
-    page.locator("#id_list").select_option(
-        value=product["category_value"]
-    )
+    if product["category_value"] is None:
+        select_category_by_label(page, product["category_name"])
+    else:
+        page.locator("#id_list").select_option(
+            value=product["category_value"]
+        )
 
-    selected_value = page.locator("#id_list").input_value()
-    if selected_value != product["category_value"]:
-        raise RuntimeError("Khong chon duoc danh muc cap 1")
+        selected_value = page.locator("#id_list").input_value()
+        if selected_value != product["category_value"]:
+            raise RuntimeError("Khong chon duoc danh muc cap 1")
 
-    fill_text(page, "#namevi", product["name"])
+    if product["schema"] == "new":
+        fill_text(page, "#namevi", product["name_vi"])
+        switch_language_tab(page, "Tiếng Anh", "#nameen")
+        fill_text(page, "#nameen", product["name_en"])
+        switch_language_tab(page, "Tiếng Trung", "#namecn")
+        fill_text(page, "#namecn", product["name_cn"])
+        switch_language_tab(page, "Tiếng Việt", "#namevi")
+    else:
+        fill_text(page, "#namevi", product["name"])
+
     fill_text(page, "#slugvi", product["slug"])
-    fill_text(page, "#descvi", product["description"])
-    fill_content_editor(page, product["content"])
+
+    if product["schema"] == "old":
+        fill_text(page, "#descvi", product["description"])
+        fill_content_editor(page, product["content"])
 
     fill_price(
         page,
@@ -511,6 +666,9 @@ def main():
             print(f"SAN PHAM {index}/{len(products)}")
             print(f"DONG EXCEL: {product['excel_row']}")
             print(f"TEN: {product['name']}")
+            if product["schema"] == "new":
+                print(f"TEN EN: {product['name_en']}")
+                print(f"TEN CN: {product['name_cn']}")
             print(f"SLUG: {product['slug']}")
             print("=" * 60)
 

@@ -27,7 +27,10 @@ Nếu macOS chặn lần mở đầu, nhấp chuột phải vào `run_nasani.com
 Đây là chức năng riêng, không dùng `SEO_DATA` và không thay đổi mapping/luồng
 nhập hiện có:
 
-1. Chuẩn bị `products.xlsx` theo mapping Excel hiện có.
+1. Chuẩn bị `products.xlsx` với 5 cột:
+   `Danh mục`, `Tên món (VN)`, `Tên món (EN)`, `Tên món (CN)`,
+   `Giá (VNĐ)`. Tên VN/EN/CN và danh mục là bắt buộc; giá trống sẽ được
+   nhập mặc định `000`.
 2. Chạy `run_nasani.command` và chọn **Nhập sản phẩm từ Excel**.
 3. Đăng nhập hoặc mở form thêm sản phẩm trong trình duyệt theo lời nhắc.
 4. Xem kết quả trong `import_report.csv`.

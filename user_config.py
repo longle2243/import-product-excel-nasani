@@ -1,7 +1,7 @@
 """Cài đặt website và nội dung SEO dành cho người dùng."""
 
 # URL website chính, không thêm /admin.
-WEBSITE_URL = "http://aodaihongphuc.com"
+WEBSITE_URL = "https://sawano.vn"
 
 # Để trống để mở trang quản trị và đăng nhập thủ công nếu cần.
 LOGIN_URL = ""
@@ -10,15 +10,16 @@ LOGIN_URL = ""
 ADMIN_URL = ""
 
 SEO_DATA = {
-    "seo_title": "Áo dài Lê Văn Sỹ | Tiệm áo dài đẹp Phú Nhuận | Áo dài Hồng Phúc",
+    "seo_title": "Nhà hàng Nhật Bản Bến Cát | Ẩm thực Nhật Bản Bến Cát | Sawano",
     "seo_keywords": (
-        "áo dài lê văn sỹ, tiệm áo dài đẹp phú nhuận, "
-        "cơ sở áo dài đẹp phú nhuận, áo dài hồng phúc phú nhuận"
+        "nhà hàng nhật bản bến cát, ẩm thực nhật bản bến cát, "
+        "nhà hàng nhật ngon, Sawano Bến Cát"
     ),
     "seo_description": (
-        "Áo dài Lê Văn Sỹ tại Áo dài Hồng Phúc mang đến những mẫu áo dài "
-        "đẹp, đa dạng kiểu dáng, phù hợp nhiều dịp. Khám phá địa chỉ tiệm "
-        "áo dài tại Phú Nhuận, TP.HCM."
+        "Nhà hàng Nhật Bản Bến Cát Sawano mang đến trải nghiệm ẩm thực "
+        "Nhật với thực đơn đa dạng, hương vị đặc trưng và không gian "
+        "thưởng thức tinh tế. Điểm đến dành cho thực khách yêu thích "
+        "ẩm thực Nhật tại Bến Cát, Bình Dương."
     ),
-    "primary_keyword": "áo dài lê văn sỹ",
+    "primary_keyword": "nhà hàng nhật bản bến cát",
 }
