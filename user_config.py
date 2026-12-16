@@ -1,7 +1,7 @@
 """Cài đặt website và nội dung SEO dành cho người dùng."""
 
 # URL website chính, không thêm /admin.
-WEBSITE_URL = "https://sawano.vn"
+WEBSITE_URL = "https://demo125v4.nasanivietnam.net/2026/thang12/comnieu_2054526w/"
 
 # Để trống để mở trang quản trị và đăng nhập thủ công nếu cần.
 LOGIN_URL = ""
@@ -10,16 +10,16 @@ LOGIN_URL = ""
 ADMIN_URL = ""
 
 SEO_DATA = {
-    "seo_title": "Nhà hàng Nhật Bản Bến Cát | Ẩm thực Nhật Bản Bến Cát | Sawano",
+    "seo_title": "Cơm niêu Nhơn Trạch | Cơm niêu phòng lạnh Long Thành | Cơm niêu Hầm Rượu 319",
     "seo_keywords": (
-        "nhà hàng nhật bản bến cát, ẩm thực nhật bản bến cát, "
-        "nhà hàng nhật ngon, Sawano Bến Cát"
+        "cơm niêu nhơn trạch, cơm niêu phòng lạnh long thành, "
+        "quán cơm niêu ngon, Cơm niêu Hầm Rượu 319"
     ),
     "seo_description": (
-        "Nhà hàng Nhật Bản Bến Cát Sawano mang đến trải nghiệm ẩm thực "
-        "Nhật với thực đơn đa dạng, hương vị đặc trưng và không gian "
-        "thưởng thức tinh tế. Điểm đến dành cho thực khách yêu thích "
-        "ẩm thực Nhật tại Bến Cát, Bình Dương."
+        "Cơm niêu Nhơn Trạch tại Cơm niêu Hầm Rượu 319 mang đến những bữa "
+        "cơm ngon chuẩn vị cơm nhà với thực đơn đa dạng, không gian ấm cúng "
+        "và phòng lạnh thoải mái. Phục vụ thực khách tại Nhơn Trạch và "
+        "khu vực Long Thành."
     ),
-    "primary_keyword": "nhà hàng nhật bản bến cát",
+    "primary_keyword": "cơm niêu nhơn trạch",
 }

@@ -27,13 +27,21 @@ Nếu macOS chặn lần mở đầu, nhấp chuột phải vào `run_nasani.com
 Đây là chức năng riêng, không dùng `SEO_DATA` và không thay đổi mapping/luồng
 nhập hiện có:
 
-1. Chuẩn bị `products.xlsx` với 5 cột:
+1. Chuẩn bị `products.xlsx` với 5 cột bắt buộc:
    `Danh mục`, `Tên món (VN)`, `Tên món (EN)`, `Tên món (CN)`,
-   `Giá (VNĐ)`. Tên VN/EN/CN và danh mục là bắt buộc; giá trống sẽ được
-   nhập mặc định `000`.
-2. Chạy `run_nasani.command` và chọn **Nhập sản phẩm từ Excel**.
-3. Đăng nhập hoặc mở form thêm sản phẩm trong trình duyệt theo lời nhắc.
-4. Xem kết quả trong `import_report.csv`.
+   `Giá (VNĐ)`. Có thể thêm tùy chọn 2 cột `description` và `content`;
+   cùng một giá trị sẽ được nhập vào các tab VN/EN/CN.
+2. Tên VN/EN/CN và danh mục là bắt buộc; giá trống được nhập mặc định
+   `000`. Slug được tạo riêng:
+   - VN: slug từ tên VN.
+   - EN: slug từ tên EN + `-en`.
+   - CN: slug Latin từ tên CN bằng `pypinyin` + `-cn`.
+3. Chạy `run_nasani.command` và chọn **Nhập sản phẩm từ Excel**.
+4. Đăng nhập hoặc mở form thêm sản phẩm trong trình duyệt theo lời nhắc.
+5. Xem kết quả trong `import_report.csv`. Báo cáo có file Excel, worksheet,
+   dòng Excel, tên/slug sản phẩm, thao tác, field lỗi, loại lỗi, URL/title
+   browser và đường dẫn screenshot lỗi. Screenshot được lưu trong
+   `logs/import_errors/`.
 
 ## Chạy và kiểm thử
 

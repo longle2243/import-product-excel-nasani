@@ -3,10 +3,12 @@ import csv
 import re
 import time
 import unicodedata
+from datetime import datetime
 from pathlib import Path
 
 from openpyxl import load_workbook
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
+from pypinyin import lazy_pinyin
 
 from .config import load_site_config
 
@@ -19,6 +21,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 EXCEL_FILE = BASE_DIR / "products.xlsx"
 PROFILE_DIR = BASE_DIR / "browser_profile"
 REPORT_FILE = BASE_DIR / "import_report.csv"
+ERROR_SCREENSHOT_DIR = BASE_DIR / "logs" / "import_errors"
 
 # None = chay tat ca san pham
 # So 1 = chi thu 1 san pham
@@ -36,6 +39,32 @@ CATEGORY_MAP = {
 }
 
 DEFAULT_CATEGORY = "0"
+
+LANGUAGE_PANEL_BY_FIELD = {
+    "#namevi": "tabs-lang-vi",
+    "#nameen": "tabs-lang-en",
+    "#namecn": "tabs-lang-cn",
+}
+
+SLUG_PANEL_BY_FIELD = {
+    "#slugvi": "tabs-sluglang-vi",
+    "#slugen": "tabs-sluglang-en",
+    "#slugcn": "tabs-sluglang-cn",
+}
+
+
+class FieldOperationError(RuntimeError):
+    def __init__(self, operation, field, error):
+        self.operation = operation
+        self.field = field
+        self.original_error = error
+        super().__init__(
+            "{} [{}] thất bại: {}".format(
+                operation,
+                field,
+                error,
+            )
+        )
 
 
 # =========================
@@ -74,6 +103,22 @@ def make_slug(value):
     )
     value = re.sub(r"[^a-z0-9]+", "-", value)
     return value.strip("-")
+
+
+def make_language_slugs(name_vi, name_en, name_cn):
+    slug_vi = make_slug(name_vi)
+    slug_en = "{}-en".format(make_slug(name_en))
+    latin_cn = "-".join(lazy_pinyin(name_cn))
+    slug_cn = "{}-cn".format(make_slug(latin_cn))
+
+    if not slug_vi:
+        raise ValueError("Không tạo được slug tiếng Việt.")
+    if not slug_en.endswith("-en") or slug_en == "-en":
+        raise ValueError("Không tạo được slug tiếng Anh.")
+    if not slug_cn.endswith("-cn") or slug_cn == "-cn":
+        raise ValueError("Không tạo được slug tiếng Trung.")
+
+    return slug_vi, slug_en, slug_cn
 
 
 def text_or_space(value):
@@ -215,16 +260,37 @@ def read_products():
                     + ", ".join(missing_values)
                 )
 
+            slug_vi, slug_en, slug_cn = make_language_slugs(
+                name_vi,
+                name_en,
+                name_cn,
+            )
+
             products.append({
                 "excel_row": row_num,
+                "excel_file": EXCEL_FILE.name,
+                "worksheet": sheet.title,
                 "schema": schema,
                 "name": name_vi,
                 "name_vi": name_vi,
                 "name_en": name_en,
                 "name_cn": name_cn,
-                "slug": make_slug(name_vi),
+                "slug": slug_vi,
+                "slug_vi": slug_vi,
+                "slug_en": slug_en,
+                "slug_cn": slug_cn,
                 "category_name": category_name,
                 "category_value": None,
+                "description": (
+                    str(get_value(normalize_header("description")) or "").strip()
+                    if normalize_header("description") in headers
+                    else ""
+                ),
+                "content": (
+                    str(get_value(normalize_header("content")) or "").strip()
+                    if normalize_header("content") in headers
+                    else ""
+                ),
                 "regular_price": price_to_text(
                     get_value(normalize_header("Giá (VNĐ)")),
                     default="000"
@@ -260,6 +326,8 @@ def read_products():
 
             products.append({
                 "excel_row": row_num,
+                "excel_file": EXCEL_FILE.name,
+                "worksheet": sheet.title,
                 "schema": schema,
                 "name": name,
                 "slug": slug,
@@ -301,10 +369,19 @@ def write_report(rows):
         writer = csv.DictWriter(
             file,
             fieldnames=[
+                "excel_file",
+                "worksheet",
                 "excel_row",
+                "product_identifier",
                 "name",
                 "slug",
+                "operation",
+                "field",
                 "status",
+                "error_type",
+                "browser_url",
+                "browser_title",
+                "screenshot",
                 "detail",
             ]
         )
@@ -312,12 +389,32 @@ def write_report(rows):
         writer.writerows(rows)
 
 
-def log_result(results, product, status, detail):
+def log_result(
+    results,
+    product,
+    status,
+    detail,
+    error=None,
+    context=None,
+):
+    context = context or {}
+    operation = getattr(error, "operation", "import_product")
+    field = getattr(error, "field", "")
+    error_type = type(error).__name__ if error else ""
     result = {
+        "excel_file": product.get("excel_file", EXCEL_FILE.name),
+        "worksheet": product.get("worksheet", ""),
         "excel_row": product["excel_row"],
+        "product_identifier": product.get("slug", ""),
         "name": product["name"],
         "slug": product["slug"],
+        "operation": operation,
+        "field": field,
         "status": status,
+        "error_type": error_type,
+        "browser_url": context.get("browser_url", ""),
+        "browser_title": context.get("browser_title", ""),
+        "screenshot": context.get("screenshot", ""),
         "detail": detail,
     }
     results.append(result)
@@ -347,11 +444,23 @@ def form_is_ready(page):
             state="visible",
             timeout=3000
         )
-        language_tab(page, "Tiếng Anh").wait_for(
+        language_tab(page, "Tiếng Anh", "tabs-lang-en").wait_for(
             state="visible",
             timeout=3000
         )
-        language_tab(page, "Tiếng Trung").wait_for(
+        language_tab(page, "Tiếng Trung", "tabs-lang-cn").wait_for(
+            state="visible",
+            timeout=3000
+        )
+        language_tab(page, "Tiếng Việt", "tabs-sluglang-vi").wait_for(
+            state="visible",
+            timeout=3000
+        )
+        language_tab(page, "Tiếng Anh", "tabs-sluglang-en").wait_for(
+            state="visible",
+            timeout=3000
+        )
+        language_tab(page, "Tiếng Trung", "tabs-sluglang-cn").wait_for(
             state="visible",
             timeout=3000
         )
@@ -382,14 +491,25 @@ def wait_for_add_form(page, add_form_url):
 
 
 def fill_text(page, selector, value):
-    locator = page.locator(selector).first
-    locator.wait_for(state="visible", timeout=10000)
-    locator.fill(value)
+    try:
+        locator = page.locator(selector).first
+        locator.wait_for(state="visible", timeout=10000)
+        locator.fill(value)
+        if locator.input_value() != value:
+            raise RuntimeError(
+                "Giá trị sau khi nhập không khớp."
+            )
+    except Exception as error:
+        raise FieldOperationError(
+            "Nhập trường",
+            selector,
+            error,
+        ) from error
 
 
-def language_tab(page, label):
+def language_tab(page, label, panel_id):
     return page.locator(
-        "a, button, [role='tab']"
+        'a[data-bs-target="#{}"]'.format(panel_id)
     ).filter(
         has_text=re.compile(
             r"^\s*" + re.escape(label) + r"\s*$"
@@ -398,57 +518,175 @@ def language_tab(page, label):
 
 
 def switch_language_tab(page, label, target_selector):
-    tab = language_tab(page, label)
-    tab.wait_for(state="visible", timeout=10000)
-    tab.click(timeout=5000)
-    page.locator(target_selector).first.wait_for(
-        state="visible",
-        timeout=10000,
-    )
+    try:
+        panel_id = (
+            LANGUAGE_PANEL_BY_FIELD.get(target_selector)
+            or SLUG_PANEL_BY_FIELD.get(target_selector)
+        )
+        if panel_id is None:
+            raise RuntimeError(
+                "Không xác định được panel cho {}.".format(target_selector)
+            )
+        tab = language_tab(page, label, panel_id)
+        target = page.locator(target_selector).first
+
+        last_error = None
+        for attempt in range(3):
+            try:
+                tab.wait_for(state="visible", timeout=10000)
+                tab.click(timeout=5000)
+                target.wait_for(state="visible", timeout=5000)
+            except Exception as error:
+                last_error = error
+                if attempt < 2:
+                    page.wait_for_timeout(250)
+                    continue
+                raise FieldOperationError(
+                    "Chuyển tab",
+                    label,
+                    error,
+                ) from error
+
+            if (
+                tab.get_attribute("aria-selected") == "true"
+                and target.is_enabled()
+            ):
+                return
+
+            if attempt < 2:
+                page.wait_for_timeout(250)
+
+        if last_error is not None:
+            raise FieldOperationError(
+                "Chuyển tab",
+                label,
+                last_error,
+            ) from last_error
+        raise RuntimeError(
+            "Tab không kích hoạt field hoặc field không enabled."
+        )
+    except Exception as error:
+        raise FieldOperationError(
+            "Chuyển tab",
+            label,
+            error,
+        ) from error
 
 
 def select_category_by_label(page, label):
-    container = page.locator(
-        "#select2-id_list-container"
-    )
-    container.wait_for(state="visible", timeout=10000)
-    container.click(timeout=5000)
-
-    search = page.locator(
-        "input.select2-search__field:visible"
-    ).first
-    search.wait_for(state="visible", timeout=10000)
-    search.fill(label)
-
-    option = page.locator(
-        ".select2-results__option"
-    ).filter(has_text=label).first
-    option.wait_for(state="visible", timeout=10000)
-    option.click(timeout=5000)
-
-
-def fill_content_editor(page, value):
-    iframe_body = page.locator(
-        'iframe[title*="contentvi"]'
-    ).content_frame.locator("body")
-
     try:
-        iframe_body.wait_for(state="visible", timeout=5000)
-        iframe_body.fill(value)
-        return
-    except Exception:
-        pass
+        container = page.locator(
+            "#select2-id_list-container"
+        )
+        container.wait_for(state="visible", timeout=10000)
+        container.click(timeout=5000)
 
-    # Du phong neu trang khong dung iframe
-    locator = page.locator("#contentvi").first
-    locator.wait_for(state="visible", timeout=5000)
-    locator.fill(value)
+        search = page.locator(
+            "input.select2-search__field:visible"
+        ).first
+        search.wait_for(state="visible", timeout=10000)
+        search.fill(label)
+
+        option = page.locator(
+            ".select2-results__option"
+        ).filter(has_text=label).first
+        option.wait_for(state="visible", timeout=10000)
+        option.click(timeout=5000)
+    except Exception as error:
+        raise FieldOperationError(
+            "Chọn danh mục",
+            label,
+            error,
+        ) from error
+
+
+def fill_content_editor(page, selector, value):
+    try:
+        editor_id = selector.lstrip("#")
+        editor_ready = page.evaluate(
+            "id => !!(window.CKEDITOR && "
+            "window.CKEDITOR.instances && "
+            "window.CKEDITOR.instances[id])",
+            editor_id,
+        )
+        if not editor_ready:
+            raise RuntimeError("CKEditor instance chưa sẵn sàng.")
+
+        page.evaluate(
+            """args => {
+                const editor = window.CKEDITOR.instances[args.id];
+                editor.setData(args.value);
+                editor.updateElement();
+            }""",
+            {"id": editor_id, "value": value},
+        )
+
+        textarea = page.locator(selector).first
+        if textarea.input_value() != value:
+            raise RuntimeError(
+                "Giá trị content sau khi nhập không khớp."
+            )
+        return
+    except Exception as error:
+        raise FieldOperationError(
+            "Nhập nội dung",
+            selector,
+            error,
+        ) from error
 
 
 def fill_price(page, selector, value):
-    locator = page.locator(selector).first
-    locator.wait_for(state="visible", timeout=10000)
-    locator.fill(value)
+    try:
+        locator = page.locator(selector).first
+        locator.wait_for(state="visible", timeout=10000)
+        locator.fill(value)
+    except Exception as error:
+        raise FieldOperationError(
+            "Nhập giá",
+            selector,
+            error,
+        ) from error
+
+
+def capture_failure_context(page, product, error):
+    context = {
+        "browser_url": "",
+        "browser_title": "",
+        "screenshot": "",
+    }
+
+    try:
+        context["browser_url"] = page.url
+    except Exception as capture_error:
+        context["browser_url"] = "Không đọc được URL: {}".format(
+            capture_error
+        )
+
+    try:
+        context["browser_title"] = page.title()
+    except Exception as capture_error:
+        context["browser_title"] = "Không đọc được title: {}".format(
+            capture_error
+        )
+
+    try:
+        ERROR_SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        screenshot = ERROR_SCREENSHOT_DIR / (
+            "row-{}-{}-{}.png".format(
+                product["excel_row"],
+                getattr(error, "field", "product"),
+                timestamp,
+            )
+        )
+        page.screenshot(path=str(screenshot), full_page=True)
+        context["screenshot"] = str(screenshot)
+    except Exception as capture_error:
+        context["screenshot"] = "Không chụp được: {}".format(
+            capture_error
+        )
+
+    return context
 
 
 def fill_product_form(page, product):
@@ -469,20 +707,33 @@ def fill_product_form(page, product):
             raise RuntimeError("Khong chon duoc danh muc cap 1")
 
     if product["schema"] == "new":
+        switch_language_tab(page, "Tiếng Việt", "#namevi")
         fill_text(page, "#namevi", product["name_vi"])
+        switch_language_tab(page, "Tiếng Việt", "#slugvi")
+        fill_text(page, "#slugvi", product["slug_vi"])
+        fill_text(page, "#descvi", product["description"])
+        fill_content_editor(page, "#contentvi", product["content"])
+
         switch_language_tab(page, "Tiếng Anh", "#nameen")
         fill_text(page, "#nameen", product["name_en"])
+        switch_language_tab(page, "Tiếng Anh", "#slugen")
+        fill_text(page, "#slugen", product["slug_en"])
+        fill_text(page, "#descen", product["description"])
+        fill_content_editor(page, "#contenten", product["content"])
+
         switch_language_tab(page, "Tiếng Trung", "#namecn")
         fill_text(page, "#namecn", product["name_cn"])
+        switch_language_tab(page, "Tiếng Trung", "#slugcn")
+        fill_text(page, "#slugcn", product["slug_cn"])
+        fill_text(page, "#desccn", product["description"])
+        fill_content_editor(page, "#contentcn", product["content"])
+
         switch_language_tab(page, "Tiếng Việt", "#namevi")
     else:
         fill_text(page, "#namevi", product["name"])
-
-    fill_text(page, "#slugvi", product["slug"])
-
-    if product["schema"] == "old":
+        fill_text(page, "#slugvi", product["slug"])
         fill_text(page, "#descvi", product["description"])
-        fill_content_editor(page, product["content"])
+        fill_content_editor(page, "#contentvi", product["content"])
 
     fill_price(
         page,
@@ -712,11 +963,14 @@ def main():
                     page.wait_for_timeout(1000)
 
             except Exception as error:
+                context = capture_failure_context(page, product, error)
                 log_result(
                     results,
                     product,
                     "LOI",
-                    str(error)
+                    str(error),
+                    error=error,
+                    context=context,
                 )
 
                 print(
