@@ -36,12 +36,27 @@ nhập hiện có:
    - VN: slug từ tên VN.
    - EN: slug từ tên EN + `-en`.
    - CN: slug Latin từ tên CN bằng `pypinyin` + `-cn`.
-3. Chạy `run_nasani.command` và chọn **Nhập sản phẩm từ Excel**.
-4. Đăng nhập hoặc mở form thêm sản phẩm trong trình duyệt theo lời nhắc.
-5. Xem kết quả trong `import_report.csv`. Báo cáo có file Excel, worksheet,
+3. Chạy `run_nasani.command` và chọn **Nhập sản phẩm từ Excel**. Chương trình
+   tự mở **Quản lý sản phẩm → Thực đơn → Thêm mới**; nếu cần đăng nhập, hãy
+   đăng nhập trực tiếp trong cửa sổ trình duyệt.
+4. Form được nhận diện từ URL, biểu mẫu hiển thị và nút lưu. Chương trình tự
+   phân loại Multi-language hoặc Single-language dựa trên các tab dùng được
+   và các trường tên/slug liên kết với panel; các input dịch ẩn không được tính.
+   Trường tên/slug chỉ nhập theo ngôn ngữ có thật trên form. Nội dung trùng lặp
+   theo ngôn ngữ dùng cùng dữ liệu Excel; giá và danh mục nhập một lần.
+5. Sản phẩm được tìm trong danh sách trước khi gửi để tránh tạo trùng; bản ghi
+   đã có sẽ được bỏ qua và tiếp tục với dòng kế tiếp. Khi chạy nhiều hơn một
+   sản phẩm, cần nhập chính xác `IMPORT ALL` để xác nhận trước khi gửi.
+6. Chạy thử một sản phẩm mà không thay đổi cấu hình:
+
+   ```bash
+   .venv/bin/python -m nasani.import_excel --limit 1
+   ```
+
+7. Xem kết quả trong `import_report.csv`. Báo cáo có file Excel, worksheet,
    dòng Excel, tên/slug sản phẩm, thao tác, field lỗi, loại lỗi, URL/title
-   browser và đường dẫn screenshot lỗi. Screenshot được lưu trong
-   `logs/import_errors/`.
+   browser, screenshot và DOM diagnostics khi có lỗi. Các file hỗ trợ lỗi được
+   lưu trong `logs/import_errors/`.
 
 ## Chạy và kiểm thử
 

@@ -1,16 +1,22 @@
 
+import argparse
 import csv
+import json
 import re
 import time
 import unicodedata
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from openpyxl import load_workbook
-from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import (
+    sync_playwright,
+    TimeoutError as PlaywrightTimeoutError,
+)
 from pypinyin import lazy_pinyin
 
-from .config import load_site_config
+from .config import is_within_admin_url, load_site_config
 
 
 # =========================
@@ -44,12 +50,65 @@ LANGUAGE_PANEL_BY_FIELD = {
     "#namevi": "tabs-lang-vi",
     "#nameen": "tabs-lang-en",
     "#namecn": "tabs-lang-cn",
+    "#name": "tabs-lang-vi",
 }
 
 SLUG_PANEL_BY_FIELD = {
     "#slugvi": "tabs-sluglang-vi",
     "#slugen": "tabs-sluglang-en",
     "#slugcn": "tabs-sluglang-cn",
+    "#slug": "tabs-sluglang-vi",
+}
+
+MULTI_LANGUAGE = "MULTI_LANGUAGE"
+SINGLE_LANGUAGE = "SINGLE_LANGUAGE"
+UNKNOWN = "UNKNOWN"
+
+PAGE_LOGIN = "LOGIN"
+PAGE_LISTING = "LISTING"
+PAGE_CREATE = "CREATE"
+PAGE_EDIT = "EDIT"
+PAGE_ERROR = "ERROR"
+PAGE_UNKNOWN = "UNKNOWN"
+
+LANGUAGE_FIELDS = {
+    "vi": {
+        "label": "Tiếng Việt",
+        "name": "#namevi",
+        "slug": "#slugvi",
+        "name_panel": "tabs-lang-vi",
+        "slug_panel": "tabs-sluglang-vi",
+        "name_keys": ("name_vi", "name"),
+        "slug_keys": ("slug_vi", "slug"),
+    },
+    "en": {
+        "label": "Tiếng Anh",
+        "name": "#nameen",
+        "slug": "#slugen",
+        "name_panel": "tabs-lang-en",
+        "slug_panel": "tabs-sluglang-en",
+        "name_keys": ("name_en",),
+        "slug_keys": ("slug_en",),
+    },
+    "cn": {
+        "label": "Tiếng Trung",
+        "name": "#namecn",
+        "slug": "#slugcn",
+        "name_panel": "tabs-lang-cn",
+        "slug_panel": "tabs-sluglang-cn",
+        "name_keys": ("name_cn",),
+        "slug_keys": ("slug_cn",),
+    },
+}
+
+PRIMARY_LANGUAGE_FIELDS = {
+    "label": "Tiếng Việt",
+    "name": "#name",
+    "slug": "#slug",
+    "name_panel": "tabs-lang-vi",
+    "slug_panel": "tabs-sluglang-vi",
+    "name_keys": ("name", "name_vi", "name_en", "name_cn"),
+    "slug_keys": ("slug", "slug_vi", "slug_en", "slug_cn"),
 }
 
 
@@ -382,6 +441,7 @@ def write_report(rows):
                 "browser_url",
                 "browser_title",
                 "screenshot",
+                "dom_diagnostics",
                 "detail",
             ]
         )
@@ -415,6 +475,7 @@ def log_result(
         "browser_url": context.get("browser_url", ""),
         "browser_title": context.get("browser_title", ""),
         "screenshot": context.get("screenshot", ""),
+        "dom_diagnostics": context.get("dom_diagnostics", ""),
         "detail": detail,
     }
     results.append(result)
@@ -430,62 +491,302 @@ def log_result(
 # KIEM TRA FORM
 # =========================
 
+def _visible_enabled(locator):
+    return (
+        locator.count() > 0
+        and locator.first.is_visible()
+        and locator.first.is_enabled()
+    )
+
+
+def product_page_kind(page):
+    path = urlsplit(page.url).path.rstrip("/").lower()
+
+    password = page.locator('input[type="password"]:visible')
+    if "/admin/user/login" in path or password.count() > 0:
+        return PAGE_LOGIN
+
+    add_route = re.search(
+        r"/admin/products?/(?:add|create|new)(?:/|$)",
+        path,
+    )
+    edit_route = re.search(
+        r"/admin/products?/(?:edit|update)(?:/|$)",
+        path,
+    )
+
+    forms = page.locator("form")
+    has_product_form = False
+    for index in range(forms.count()):
+        form = forms.nth(index)
+        if not form.is_visible():
+            continue
+
+        has_name = any(
+            _visible_enabled(form.locator(selector))
+            for selector in (
+                "#namevi",
+                "#nameen",
+                "#namecn",
+                "#name",
+                'input[name="data[namevi]"]',
+                'input[name="data[nameen]"]',
+                'input[name="data[namecn]"]',
+                'input[name="data[name]"]',
+            )
+        )
+        if not has_name:
+            continue
+
+        if not _has_save_control(form):
+            continue
+
+        has_product_form = True
+        break
+
+    if edit_route:
+        return PAGE_EDIT
+    if add_route:
+        return PAGE_CREATE if has_product_form else PAGE_UNKNOWN
+
+    body = page.locator("body")
+    text = body.inner_text(timeout=5000).lower() if body.count() else ""
+    if (
+        re.search(r"/admin/products?/(?:man|list)(?:/|$)", path)
+        and page.locator('a[href*="product/add/"]:visible').count()
+        and page.locator("table:visible").count()
+    ):
+        return PAGE_LISTING
+
+    title = page.title().lower()
+    error_content = page.locator(
+        "h1, h2, [role='alert'], .error-message, .error-page"
+    ).all_inner_texts()
+    error_lines = {
+        line.strip()
+        for line in text.splitlines()
+        if line.strip()
+    }
+    if any(
+        marker in title
+        for marker in (
+            "404",
+            "page not found",
+            "not found",
+            "access denied",
+            "trang không tồn tại",
+        )
+    ) or any(
+        marker in value.lower()
+        for value in error_content
+        for marker in (
+            "404",
+            "page not found",
+            "not found",
+            "access denied",
+            "trang không tồn tại",
+        )
+    ) or any(
+        line in {
+            "404",
+            "404 not found",
+            "not found",
+            "page not found",
+            "access denied",
+            "trang không tồn tại",
+            "không tìm thấy trang",
+        }
+        for line in error_lines
+    ):
+        return PAGE_ERROR
+
+    if has_product_form:
+        return PAGE_UNKNOWN
+    return PAGE_UNKNOWN
+
+
+def _has_save_control(container):
+    buttons = container.locator(
+        'button[type="submit"], input[type="submit"], button'
+    )
+    for index in range(buttons.count()):
+        button = buttons.nth(index)
+        if not button.is_visible() or not button.is_enabled():
+            continue
+        if button.evaluate("(el) => el.tagName.toLowerCase() === 'input'"):
+            label = button.get_attribute("value") or ""
+        else:
+            label = button.inner_text(timeout=500)
+        if label.strip().casefold() in {"lưu", "luu", "save"}:
+            return True
+    return False
+
+
+def _group_fields_visible(page, fields, panel_id=None):
+    if panel_id:
+        key = "name" if panel_id == fields["name_panel"] else "slug"
+        locator = page.locator(
+            '#{} {}'.format(panel_id, fields[key])
+        ).first
+        return _visible_enabled(locator)
+    return all(
+        _visible_enabled(page.locator(fields[key]).first)
+        for key in ("name", "slug")
+    )
+
+
+def _language_group_is_usable(page, language):
+    fields = LANGUAGE_FIELDS[language]
+    name_tab = language_tab(
+        page,
+        fields["label"],
+        fields["name_panel"],
+    )
+    slug_tab = language_tab(
+        page,
+        fields["label"],
+        fields["slug_panel"],
+    )
+    name_tab_count = name_tab.count()
+    slug_tab_count = slug_tab.count()
+
+    if name_tab_count or slug_tab_count:
+        if not (
+            _visible_enabled(name_tab)
+            and _visible_enabled(slug_tab)
+            and page.locator("#" + fields["name_panel"]).count()
+            and page.locator("#" + fields["slug_panel"]).count()
+        ):
+            return False
+        switch_language_tab(page, fields["label"], fields["name"])
+        if not _group_fields_visible(
+            page,
+            fields,
+            fields["name_panel"],
+        ):
+            return False
+        switch_language_tab(page, fields["label"], fields["slug"])
+        return _group_fields_visible(
+            page,
+            fields,
+            fields["slug_panel"],
+        )
+
+    return _group_fields_visible(page, fields)
+
+
+def detect_language_groups(page):
+    groups = [
+        language
+        for language in ("vi", "en", "cn")
+        if _language_group_is_usable(page, language)
+    ]
+
+    if not groups and _group_fields_visible(
+        page,
+        {"name": "#name", "slug": "#slug"},
+    ):
+        return ["primary"]
+    return groups
+
+
+def detect_form_mode(page):
+    if product_page_kind(page) != PAGE_CREATE:
+        return UNKNOWN
+
+    return language_mode_from_groups(detect_language_groups(page))
+
+
+def language_mode_from_groups(groups):
+    if groups == ["vi", "en", "cn"]:
+        return MULTI_LANGUAGE
+    if len(groups) == 1:
+        return SINGLE_LANGUAGE
+    return UNKNOWN
+
+
 def form_is_ready(page):
-    try:
-        page.locator("#id_list").wait_for(
-            state="visible",
-            timeout=3000
+    return detect_form_mode(page) != UNKNOWN
+
+
+def wait_for_admin_login(page, admin_url):
+    if product_page_kind(page) != PAGE_LOGIN:
+        return
+
+    print(
+        "\nHãy đăng nhập trực tiếp trong cửa sổ trình duyệt. "
+        "Không nhập mật khẩu vào terminal hoặc chat."
+    )
+    page.wait_for_function(
+        """() => !/\\/admin\\/user\\/login\\/?$/.test(location.pathname)
+            && !document.querySelector('input[type="password"]')""",
+        timeout=300000,
+    )
+    if not is_within_admin_url(page.url, admin_url):
+        raise RuntimeError(
+            "Sau đăng nhập, trình duyệt không còn ở khu vực admin đã cấu hình."
         )
-        page.locator("#namevi").wait_for(
-            state="visible",
-            timeout=3000
-        )
-        page.locator("#slugvi").wait_for(
-            state="visible",
-            timeout=3000
-        )
-        language_tab(page, "Tiếng Anh", "tabs-lang-en").wait_for(
-            state="visible",
-            timeout=3000
-        )
-        language_tab(page, "Tiếng Trung", "tabs-lang-cn").wait_for(
-            state="visible",
-            timeout=3000
-        )
-        language_tab(page, "Tiếng Việt", "tabs-sluglang-vi").wait_for(
-            state="visible",
-            timeout=3000
-        )
-        language_tab(page, "Tiếng Anh", "tabs-sluglang-en").wait_for(
-            state="visible",
-            timeout=3000
-        )
-        language_tab(page, "Tiếng Trung", "tabs-sluglang-cn").wait_for(
-            state="visible",
-            timeout=3000
-        )
-        return True
-    except PlaywrightTimeoutError:
+
+
+def navigate_to_product_add_form(page):
+    page_kind = product_page_kind(page)
+    if page_kind == PAGE_CREATE:
+        return detect_form_mode(page) != UNKNOWN
+    if page_kind in {PAGE_LOGIN, PAGE_EDIT, PAGE_ERROR}:
         return False
+
+    listing_link = page.locator(
+        'a[href*="product/man/"]:visible'
+    ).first
+    if not listing_link.count():
+        menu_toggle = page.locator(
+            'a[href^="javascript:void(0)"]:visible'
+        ).filter(
+            has_text=re.compile(r"^\s*Thực đơn\s*$")
+        ).first
+        if not menu_toggle.count():
+            return False
+        menu_toggle.click(timeout=10000)
+        listing_link = page.locator(
+            'a[href*="product/man/"]:visible'
+        ).first
+        try:
+            listing_link.wait_for(state="visible", timeout=10000)
+        except PlaywrightTimeoutError:
+            return False
+
+    if not listing_link.count():
+        return False
+    listing_link.click(timeout=10000)
+    page.wait_for_load_state("domcontentloaded", timeout=30000)
+    if product_page_kind(page) != PAGE_LISTING:
+        return False
+
+    add_link = page.locator(
+        'a[href*="product/add/"]:visible'
+    ).filter(has_text=re.compile("Thêm mới")).first
+    if not add_link.count():
+        return False
+    add_link.click(timeout=10000)
+    page.wait_for_load_state("domcontentloaded", timeout=30000)
+    return (
+        product_page_kind(page) == PAGE_CREATE
+        and detect_form_mode(page) != UNKNOWN
+    )
 
 
 def wait_for_add_form(page, add_form_url):
-    # Thu dung lai trang form da duoc nguoi dung mo va xac nhan
     page.goto(add_form_url, wait_until="domcontentloaded")
     page.wait_for_timeout(1500)
 
     if form_is_ready(page):
         return True
 
-    # Neu bi chuyen ve login, khong tu dong dien vao trang sai
-    if "/admin/user/login" in page.url:
+    if product_page_kind(page) == PAGE_LOGIN:
         return False
 
-    try:
-        page.reload(wait_until="domcontentloaded")
-        page.wait_for_timeout(1500)
-    except Exception:
-        pass
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_timeout(1500)
 
     return form_is_ready(page)
 
@@ -494,6 +795,8 @@ def fill_text(page, selector, value):
     try:
         locator = page.locator(selector).first
         locator.wait_for(state="visible", timeout=10000)
+        if not locator.is_enabled():
+            raise RuntimeError("Trường đang bị vô hiệu hóa.")
         locator.fill(value)
         if locator.input_value() != value:
             raise RuntimeError(
@@ -509,7 +812,8 @@ def fill_text(page, selector, value):
 
 def language_tab(page, label, panel_id):
     return page.locator(
-        'a[data-bs-target="#{}"]'.format(panel_id)
+        '[data-bs-target="#{0}"], a[href="#{0}"], '
+        '[role="tab"][aria-controls="{0}"]'.format(panel_id)
     ).filter(
         has_text=re.compile(
             r"^\s*" + re.escape(label) + r"\s*$"
@@ -528,13 +832,21 @@ def switch_language_tab(page, label, target_selector):
                 "Không xác định được panel cho {}.".format(target_selector)
             )
         tab = language_tab(page, label, panel_id)
-        target = page.locator(target_selector).first
+        target = page.locator(
+            '#{} {}'.format(panel_id, target_selector)
+        ).first
 
         last_error = None
         for attempt in range(3):
             try:
                 tab.wait_for(state="visible", timeout=10000)
-                tab.click(timeout=5000)
+                if not tab.is_enabled():
+                    raise RuntimeError("Tab ngôn ngữ đang bị vô hiệu hóa.")
+                if (
+                    tab.get_attribute("aria-selected") != "true"
+                    or not target.is_visible()
+                ):
+                    tab.click(timeout=5000)
                 target.wait_for(state="visible", timeout=5000)
             except Exception as error:
                 last_error = error
@@ -547,9 +859,17 @@ def switch_language_tab(page, label, target_selector):
                     error,
                 ) from error
 
+            selected = tab.get_attribute("aria-selected")
+            active_class = tab.get_attribute("class") or ""
+            panel = page.locator("#" + panel_id).first
             if (
-                tab.get_attribute("aria-selected") == "true"
-                and target.is_enabled()
+                target.is_enabled()
+                and panel.is_visible()
+                and (
+                    selected == "true"
+                    or "active" in active_class.split()
+                    or selected is None
+                )
             ):
                 return
 
@@ -575,23 +895,48 @@ def switch_language_tab(page, label, target_selector):
 
 def select_category_by_label(page, label):
     try:
-        container = page.locator(
-            "#select2-id_list-container"
-        )
-        container.wait_for(state="visible", timeout=10000)
-        container.click(timeout=5000)
-
         search = page.locator(
-            "input.select2-search__field:visible"
+            "#id_list + .select2 .select2-search__field:visible"
         ).first
+        if search.count():
+            search.wait_for(state="visible", timeout=10000)
+            search.click(timeout=5000)
+        else:
+            container = page.locator("#select2-id_list-container")
+            container.wait_for(state="visible", timeout=10000)
+            container.click(timeout=5000)
+            search = page.locator(
+                "input.select2-search__field:visible"
+            ).first
+
         search.wait_for(state="visible", timeout=10000)
         search.fill(label)
 
         option = page.locator(
-            ".select2-results__option"
-        ).filter(has_text=label).first
+            ".select2-results__option:visible"
+        ).filter(
+            has_text=re.compile(
+                r"^\s*" + re.escape(label) + r"\s*$"
+            )
+        ).first
         option.wait_for(state="visible", timeout=10000)
         option.click(timeout=5000)
+        finish = page.locator("button:visible").filter(
+            has_text=re.compile(r"Hoàn tất\s*/\s*Đóng")
+        ).first
+        if finish.count():
+            finish.click(timeout=5000)
+
+        selected_labels = page.locator("#id_list").evaluate(
+            "el => Array.from(el.selectedOptions).map(option => "
+            "option.textContent.trim())"
+        )
+        if label not in selected_labels:
+            raise RuntimeError(
+                "Danh mục sau khi chọn không khớp: {}".format(
+                    ", ".join(selected_labels)
+                )
+            )
     except Exception as error:
         raise FieldOperationError(
             "Chọn danh mục",
@@ -639,7 +984,11 @@ def fill_price(page, selector, value):
     try:
         locator = page.locator(selector).first
         locator.wait_for(state="visible", timeout=10000)
+        if not locator.is_enabled():
+            raise RuntimeError("Trường giá đang bị vô hiệu hóa.")
         locator.fill(value)
+        if locator.input_value() != value:
+            raise RuntimeError("Giá sau khi nhập không khớp.")
     except Exception as error:
         raise FieldOperationError(
             "Nhập giá",
@@ -654,6 +1003,7 @@ def capture_failure_context(page, product, error):
         "browser_title": "",
         "screenshot": "",
     }
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
 
     try:
         context["browser_url"] = page.url
@@ -671,7 +1021,6 @@ def capture_failure_context(page, product, error):
 
     try:
         ERROR_SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         screenshot = ERROR_SCREENSHOT_DIR / (
             "row-{}-{}-{}.png".format(
                 product["excel_row"],
@@ -686,54 +1035,215 @@ def capture_failure_context(page, product, error):
             capture_error
         )
 
+    try:
+        diagnostics = page.evaluate(
+            """() => {
+                const visible = el =>
+                    !!(el.offsetWidth || el.offsetHeight ||
+                       el.getClientRects().length);
+                const controls = form => Array.from(
+                    form.querySelectorAll(
+                        'input, textarea, select, button, [role="tab"]'
+                    )
+                ).map(el => ({
+                    tag: el.tagName,
+                    id: el.id || '',
+                    name: el.getAttribute('name') || '',
+                    type: el.getAttribute('type') || '',
+                    placeholder: el.getAttribute('placeholder') || '',
+                    panel: el.closest('.tab-pane')?.id || '',
+                    visible: visible(el),
+                    enabled: !el.disabled
+                }));
+                return {
+                    url: location.href,
+                    title: document.title,
+                    headings: Array.from(
+                        document.querySelectorAll('h1,h2,h3,h4')
+                    ).map(el => el.innerText.trim()),
+                    links: Array.from(document.querySelectorAll('a')).map(
+                        link => ({
+                            text: link.innerText.trim(),
+                            path: (() => {
+                                try {
+                                    return new URL(
+                                        link.getAttribute('href') || '',
+                                        location.href
+                                    ).pathname;
+                                } catch {
+                                    return '';
+                                }
+                            })(),
+                            visible: visible(link)
+                        })
+                    ),
+                    forms: Array.from(document.forms).map(form => ({
+                        action: form.getAttribute('action') || '',
+                        method: form.method || '',
+                        visible: visible(form),
+                        controls: controls(form)
+                    }))
+                };
+            }"""
+        )
+        diagnostics_path = ERROR_SCREENSHOT_DIR / (
+            "row-{}-{}-{}.json".format(
+                product["excel_row"],
+                getattr(error, "field", "product"),
+                timestamp,
+            )
+        )
+        diagnostics_path.write_text(
+            json.dumps(diagnostics, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        context["dom_diagnostics"] = str(diagnostics_path)
+    except Exception as capture_error:
+        context["dom_diagnostics"] = (
+            "Không lưu được DOM diagnostics: {}".format(capture_error)
+        )
+
     return context
 
 
-def fill_product_form(page, product):
-    page.locator("#id_list").wait_for(
-        state="visible",
-        timeout=10000
+def _activate_language_field(page, fields, field_type):
+    panel_id = fields["name_panel"] if field_type == "name" else fields[
+        "slug_panel"
+    ]
+    selector = fields[field_type]
+    tab = language_tab(page, fields["label"], panel_id)
+    if tab.count():
+        switch_language_tab(page, fields["label"], selector)
+        return
+    if not _visible_enabled(page.locator(selector).first):
+        raise FieldOperationError(
+            "Xác nhận trường ngôn ngữ",
+            selector,
+            RuntimeError("Trường không hiển thị hoặc bị vô hiệu hóa."),
+        )
+
+
+def _product_value(product, keys):
+    for key in keys:
+        value = product.get(key)
+        if value is not None and str(value).strip():
+            return str(value)
+    return ""
+
+
+def _fill_language_product_fields(page, product, fields, language):
+    name = _product_value(product, fields["name_keys"])
+    slug = _product_value(product, fields["slug_keys"])
+    if not name or not slug:
+        raise ValueError(
+            "Thiếu tên hoặc slug cho nhóm ngôn ngữ {}.".format(language)
+        )
+
+    _activate_language_field(page, fields, "name")
+    fill_text(page, fields["name"], name)
+    _activate_language_field(page, fields, "slug")
+    fill_text(page, fields["slug"], slug)
+
+    suffix = language if language in {"vi", "en", "cn"} else ""
+    description_selectors = (
+        ("#desc{}".format(suffix), "#desc")
+        if suffix
+        else ("#desc", "#descvi")
     )
+    content_selectors = (
+        ("#content{}".format(suffix), "#content")
+        if suffix
+        else ("#content", "#contentvi")
+    )
+    _activate_language_field(page, fields, "name")
+
+    for selectors, value in (
+        (description_selectors, product.get("description", "")),
+        (content_selectors, product.get("content", "")),
+    ):
+        if not str(value or "").strip():
+            continue
+        selector = next(
+            (
+                candidate
+                for candidate in selectors
+                if page.locator(candidate).count()
+            ),
+            None,
+        )
+        if selector is None:
+            continue
+        fill_content_editor(page, selector, str(value))
+
+
+def fill_product_form(page, product, form_mode=None):
+    mode = form_mode or detect_form_mode(page)
+    if mode == UNKNOWN:
+        raise RuntimeError(
+            "Không thể phân loại biểu mẫu sản phẩm; dừng trước khi nhập."
+        )
 
     if product["category_value"] is None:
         select_category_by_label(page, product["category_name"])
     else:
-        page.locator("#id_list").select_option(
-            value=product["category_value"]
-        )
+        option = page.locator(
+            '#id_list option[value="{}"]'.format(
+                product["category_value"]
+            )
+        ).first
+        if option.count():
+            select_category_by_label(
+                page,
+                option.inner_text().strip(),
+            )
+        else:
+            selector = page.locator("#id_list").first
+            if not selector.is_visible():
+                raise FieldOperationError(
+                    "Chọn danh mục",
+                    product["category_value"],
+                    RuntimeError("Không tìm thấy danh mục phù hợp."),
+                )
+            selector.select_option(value=product["category_value"])
+            if selector.input_value() != product["category_value"]:
+                raise RuntimeError("Không chọn được danh mục cấp 1.")
 
-        selected_value = page.locator("#id_list").input_value()
-        if selected_value != product["category_value"]:
-            raise RuntimeError("Khong chon duoc danh muc cap 1")
-
-    if product["schema"] == "new":
-        switch_language_tab(page, "Tiếng Việt", "#namevi")
-        fill_text(page, "#namevi", product["name_vi"])
-        switch_language_tab(page, "Tiếng Việt", "#slugvi")
-        fill_text(page, "#slugvi", product["slug_vi"])
-        fill_text(page, "#descvi", product["description"])
-        fill_content_editor(page, "#contentvi", product["content"])
-
-        switch_language_tab(page, "Tiếng Anh", "#nameen")
-        fill_text(page, "#nameen", product["name_en"])
-        switch_language_tab(page, "Tiếng Anh", "#slugen")
-        fill_text(page, "#slugen", product["slug_en"])
-        fill_text(page, "#descen", product["description"])
-        fill_content_editor(page, "#contenten", product["content"])
-
-        switch_language_tab(page, "Tiếng Trung", "#namecn")
-        fill_text(page, "#namecn", product["name_cn"])
-        switch_language_tab(page, "Tiếng Trung", "#slugcn")
-        fill_text(page, "#slugcn", product["slug_cn"])
-        fill_text(page, "#desccn", product["description"])
-        fill_content_editor(page, "#contentcn", product["content"])
-
-        switch_language_tab(page, "Tiếng Việt", "#namevi")
+    if mode == MULTI_LANGUAGE:
+        languages = ("vi", "en", "cn")
     else:
-        fill_text(page, "#namevi", product["name"])
-        fill_text(page, "#slugvi", product["slug"])
-        fill_text(page, "#descvi", product["description"])
-        fill_content_editor(page, "#contentvi", product["content"])
+        available = detect_language_groups(page)
+        if len(available) != 1:
+            raise RuntimeError(
+                "Biểu mẫu SINGLE_LANGUAGE không có đúng một nhóm ngôn ngữ."
+            )
+        languages = tuple(available)
+
+    for language in languages:
+        fields = (
+            PRIMARY_LANGUAGE_FIELDS
+            if language == "primary"
+            else LANGUAGE_FIELDS[language]
+        )
+        _fill_language_product_fields(page, product, fields, language)
+
+    if mode == MULTI_LANGUAGE:
+        for language in languages:
+            fields = LANGUAGE_FIELDS[language]
+            for field_type, keys in (
+                ("name", fields["name_keys"]),
+                ("slug", fields["slug_keys"]),
+            ):
+                _activate_language_field(page, fields, field_type)
+                expected = _product_value(product, keys)
+                actual = page.locator(fields[field_type]).input_value()
+                if actual != expected:
+                    raise FieldOperationError(
+                        "Xác minh trường ngôn ngữ",
+                        fields[field_type],
+                        RuntimeError(
+                            "Giá trị sau khi chuyển tab không còn độc lập."
+                        ),
+                    )
 
     fill_price(
         page,
@@ -752,13 +1262,63 @@ def fill_product_form(page, product):
 # =========================
 
 def get_page_text(page):
-    try:
-        return page.locator("body").inner_text(timeout=5000).lower()
-    except Exception:
+    return page.locator("body").inner_text(timeout=5000).lower()
+
+
+def product_listing_url(add_form_url):
+    parsed = urlsplit(add_form_url)
+    path, replacements = re.subn(
+        r"(/admin/products?)/(?:add|create|new)(?=/|$)",
+        r"\1/man",
+        parsed.path,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    if not replacements:
         return ""
+    return parsed._replace(path=path, query="", fragment="").geturl()
 
 
-def classify_result(page, old_url):
+def product_row_exists(page, product):
+    rows = page.locator("table tbody tr:visible")
+    row_texts = [
+        rows.nth(index).inner_text(timeout=3000).strip()
+        for index in range(rows.count())
+    ]
+    needle = str(product["name"]).strip().casefold()
+    if any(needle and needle in text.casefold() for text in row_texts):
+        return True
+    if not row_texts or all("không có dữ liệu" in text.casefold() for text in row_texts):
+        return False
+    return False
+
+
+def check_product_exists(page, listing_url, product):
+    if not listing_url:
+        return None
+
+    page.goto(listing_url, wait_until="domcontentloaded")
+    page.wait_for_timeout(1000)
+    if product_page_kind(page) != PAGE_LISTING:
+        return None
+
+    search = page.locator('input[type="search"]:visible').first
+    if not search.count() or not search.is_enabled():
+        return None
+    search.fill(str(product["name"]))
+    search.press("Enter")
+    page.wait_for_timeout(1000)
+
+    rows = page.locator("table tbody tr:visible")
+    if rows.count() == 0:
+        body_text = get_page_text(page)
+        if "không có dữ liệu" in body_text or "no data" in body_text:
+            return False
+        return None
+    return product_row_exists(page, product)
+
+
+def classify_result(page, old_url, product):
     """
     Chi xac nhan thanh cong neu URL/trang cho dau hieu da xu ly.
     Neu URL van la trang them san pham, kiem tra loi trung slug.
@@ -799,15 +1359,22 @@ def classify_result(page, old_url):
             "Website hien thi thong bao trung slug."
         )
 
-    # Dấu hiệu trang xử lý lưu hoặc chuyển sang trang danh sách
-    if "/admin/product/save/" in current_url:
+    if (
+        product_page_kind(page) == PAGE_LISTING
+        and product_row_exists(page, product)
+    ):
         return (
-            "CAN XAC MINH",
-            "Da vao URL xu ly save; can kiem tra trang danh sach."
+            "THANH CONG",
+            "Đã xác minh sản phẩm xuất hiện trong danh sách trên website."
         )
 
-    # Nếu form đã rời khỏi trang thêm và không phải trang đăng nhập
-    if current_url != old_url and "/admin/user/login" not in current_url:
+    if product_page_kind(page) == PAGE_LOGIN:
+        return (
+            "CAN XAC MINH",
+            "Website chuyển đến trang đăng nhập sau khi gửi form."
+        )
+
+    if current_url != old_url and product_page_kind(page) == PAGE_CREATE:
         if any(term in body_text for term in error_terms):
             return (
                 "CAN XAC MINH",
@@ -818,8 +1385,7 @@ def classify_result(page, old_url):
             f"URL da thay doi sau khi luu: {current_url}"
         )
 
-    # Nếu vẫn ở trang add, có thể lỗi validation hoặc trùng slug
-    if "/admin/product/add/" in current_url:
+    if product_page_kind(page) == PAGE_CREATE:
         if any(term in body_text for term in error_terms):
             return (
                 "LOI LUU",
@@ -831,6 +1397,20 @@ def classify_result(page, old_url):
             "Van o trang them san pham; khong the khang dinh da luu."
         )
 
+    listing_url = product_listing_url(old_url)
+    if listing_url:
+        exists = check_product_exists(page, listing_url, product)
+        if exists:
+            return (
+                "THANH CONG",
+                "Đã xác minh sản phẩm xuất hiện trong danh sách trên website."
+            )
+        if exists is False:
+            return (
+                "CHUA XAC MINH",
+                "Không tìm thấy sản phẩm trong danh sách sau khi gửi form."
+            )
+
     return (
         "CHUA XAC MINH",
         f"Khong nhan dien duoc trang sau khi luu: {current_url}"
@@ -838,29 +1418,24 @@ def classify_result(page, old_url):
 
 
 def click_save(page):
-    # Chi tim nut co ten chinh xac la Luu
     buttons = page.locator(
         "button, input[type='submit'], input[type='button']"
     )
 
     for index in range(buttons.count()):
         button = buttons.nth(index)
-
-        try:
-            if not button.is_visible() or not button.is_enabled():
-                continue
-
-            label = (
-                button.inner_text(timeout=500).strip()
-                if button.evaluate("(el) => el.tagName.toLowerCase() !== 'input'")
-                else (button.get_attribute("value") or "").strip()
-            )
-
-            if label.lower() == "lưu" or label.lower() == "luu":
-                button.click(timeout=5000)
-                return True
-        except Exception:
+        if not button.is_visible() or not button.is_enabled():
             continue
+
+        if button.evaluate(
+            "(el) => el.tagName.toLowerCase() === 'input'"
+        ):
+            label = button.get_attribute("value") or ""
+        else:
+            label = button.inner_text(timeout=500)
+        if label.strip().casefold() in {"lưu", "luu", "save"}:
+            button.click(timeout=5000, no_wait_after=True)
+            return True
 
     return False
 
@@ -869,8 +1444,11 @@ def click_save(page):
 # CHAY CHUONG TRINH
 # =========================
 
-def main():
+def main(limit=None):
     products = read_products()
+
+    if limit is not None:
+        products = products[:limit]
 
     if not products:
         print("Khong co san pham nao trong Excel.")
@@ -884,33 +1462,96 @@ def main():
     site = load_site_config()
 
     with sync_playwright() as playwright:
-        context = playwright.chromium.launch_persistent_context(
+        browser_context = playwright.chromium.launch_persistent_context(
             user_data_dir=str(PROFILE_DIR),
             headless=False,
             viewport={"width": 1440, "height": 950}
         )
 
-        page = context.pages[0] if context.pages else context.new_page()
+        page = (
+            browser_context.pages[0]
+            if browser_context.pages
+            else browser_context.new_page()
+        )
         page.goto(
             site["login_url"] or site["admin_url"],
             wait_until="domcontentloaded",
         )
 
-        print("\nBUOC CHUAN BI:")
-        print("1. Dang nhap admin neu duoc yeu cau.")
-        print("2. Mo trang THEM SAN PHAM.")
-        print("3. Cho form them san pham hien ra.")
-        input("\nKhi form da hien day du, nhan Enter de bat dau tu dong...")
+        try:
+            wait_for_admin_login(page, site["admin_url"])
+            if (
+                not is_within_admin_url(page.url, site["admin_url"])
+                or not navigate_to_product_add_form(page)
+            ):
+                raise RuntimeError(
+                    "Không thể điều hướng an toàn đến form tạo sản phẩm."
+                )
+        except Exception as error:
+            failure_context = capture_failure_context(
+                page,
+                products[0],
+                error,
+            )
+            log_result(
+                results,
+                products[0],
+                "DUNG - KHONG MO DUOC FORM",
+                str(error),
+                error=error,
+                context=failure_context,
+            )
+            browser_context.close()
+            return
 
-        # Khong chap nhan URL login lam URL form
-        if not form_is_ready(page):
-            print("\nLOI: Trang hien tai khong phai form them san pham.")
-            print("Hay mo dung trang THEM SAN PHAM roi chay lai.")
-            context.close()
+        page_kind = product_page_kind(page)
+        form_mode = detect_form_mode(page)
+        if page_kind != PAGE_CREATE or form_mode == UNKNOWN:
+            message = (
+                "Không thể xác nhận trang tạo sản phẩm. "
+                "Loại trang: {}; chế độ form: {}.".format(
+                    page_kind,
+                    form_mode,
+                )
+            )
+            error = FieldOperationError(
+                "Nhận diện biểu mẫu",
+                page_kind,
+                RuntimeError(message),
+            )
+            failure_context = capture_failure_context(
+                page,
+                products[0],
+                error,
+            )
+            log_result(
+                results,
+                products[0],
+                "DUNG - FORM KHONG NHAN DIEN",
+                message,
+                error=error,
+                context=failure_context,
+            )
+            print("\n" + message)
+            print(
+                "Đã lưu ảnh chụp và DOM diagnostics; không nhập hoặc gửi dữ liệu."
+            )
+            browser_context.close()
             return
 
         add_form_url = page.url
         print(f"\nDa xac nhan form them san pham: {add_form_url}")
+        print("Che do ngon ngu: {}".format(form_mode))
+
+        if limit is None and len(products) > 1:
+            confirmation = input(
+                "\nĐể xử lý toàn bộ {} sản phẩm, nhập chính xác "
+                "IMPORT ALL: ".format(len(products))
+            ).strip()
+            if confirmation != "IMPORT ALL":
+                print("Đã hủy. Không gửi sản phẩm nào.")
+                browser_context.close()
+                return
 
         for index, product in enumerate(products, start=1):
             print("\n" + "=" * 60)
@@ -924,17 +1565,77 @@ def main():
             print("=" * 60)
 
             try:
+                listing_url = product_listing_url(add_form_url)
+                existing = check_product_exists(
+                    page,
+                    listing_url,
+                    product,
+                )
+                if existing is None:
+                    detail = (
+                        "Không xác minh được sản phẩm có tồn tại trước khi "
+                        "gửi; dừng để tránh tạo trùng."
+                    )
+                    page_context = {
+                        "browser_url": page.url,
+                        "browser_title": page.title(),
+                    }
+                    log_result(
+                        results,
+                        product,
+                        "DUNG - KHONG XAC MINH TRUNG LAP",
+                        detail,
+                        context=page_context,
+                    )
+                    break
+                if existing:
+                    page_context = {
+                        "browser_url": page.url,
+                        "browser_title": page.title(),
+                    }
+                    log_result(
+                        results,
+                        product,
+                        "BO QUA - DA TON TAI",
+                        "Đã tìm thấy sản phẩm cùng tên trên website trước khi gửi.",
+                        context=page_context,
+                    )
+                    continue
+
                 if not wait_for_add_form(page, add_form_url):
+                    page_kind = product_page_kind(page)
+                    error = FieldOperationError(
+                        "Nhận diện biểu mẫu",
+                        page_kind,
+                        RuntimeError(
+                            "Không tìm thấy form tạo sản phẩm sau khi mở lại."
+                        ),
+                    )
+                    failure_context = capture_failure_context(
+                        page,
+                        product,
+                        error,
+                    )
                     log_result(
                         results,
                         product,
                         "DUNG - MAT FORM / CHUA DANG NHAP",
-                        "Khong tim thay form them san pham. Dung de tranh thao tac sai."
+                        str(error),
+                        error=error,
+                        context=failure_context,
                     )
                     print("Chuong trinh dung an toan.")
                     break
 
-                fill_product_form(page, product)
+                if product_page_kind(page) != PAGE_CREATE:
+                    raise RuntimeError(
+                        "Trang không còn là form tạo sản phẩm; dừng an toàn."
+                    )
+                if detect_form_mode(page) != form_mode:
+                    raise RuntimeError(
+                        "Cấu hình ngôn ngữ của form đã thay đổi; dừng an toàn."
+                    )
+                fill_product_form(page, product, form_mode=form_mode)
 
                 old_url = page.url
                 if not click_save(page):
@@ -947,14 +1648,27 @@ def main():
                     continue
 
                 print("Da nhan nut Luu, dang doi ket qua...")
-                status, detail = classify_result(page, old_url)
+                status, detail = classify_result(page, old_url, product)
 
-                log_result(results, product, status, detail)
+                verification_context = {
+                    "browser_url": page.url,
+                    "browser_title": page.title(),
+                }
+                log_result(
+                    results,
+                    product,
+                    status,
+                    detail,
+                    context=verification_context,
+                )
 
-                if status == "CHUA XAC MINH":
+                if status not in {
+                    "THANH CONG",
+                    "BO QUA - TRUNG SLUG",
+                }:
                     print(
-                        "Khong the xac nhan trang thai. "
-                        "Dung de tranh tao trung hoac bo sot."
+                        "Không xác nhận được lưu thành công. "
+                        "Dừng để tránh tạo trùng hoặc bỏ sót."
                     )
                     break
 
@@ -963,29 +1677,22 @@ def main():
                     page.wait_for_timeout(1000)
 
             except Exception as error:
-                context = capture_failure_context(page, product, error)
+                failure_context = capture_failure_context(
+                    page,
+                    product,
+                    error,
+                )
                 log_result(
                     results,
                     product,
                     "LOI",
                     str(error),
                     error=error,
-                    context=context,
+                    context=failure_context,
                 )
 
-                print(
-                    "Da ghi nhan loi. Thu mo lai form cho san pham tiep theo..."
-                )
-
-                try:
-                    if not wait_for_add_form(page, add_form_url):
-                        print(
-                            "Khong mo lai duoc form. Dung chuong trinh an toan."
-                        )
-                        break
-                except Exception:
-                    print("Khong the khoi phuc form. Dung chuong trinh.")
-                    break
+                print("Da ghi nhan loi. Dung de tranh tao du lieu trung.")
+                break
 
         print("\n" + "=" * 60)
         print("DA KET THUC LUOT CHAY")
@@ -996,13 +1703,24 @@ def main():
             print(f"{status}: {count}")
 
         print("\nKiem tra file import_report.csv truoc khi chay lai.")
-        input("Nhan Enter de dong trinh duyet...")
-        context.close()
+        browser_context.close()
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Nhập sản phẩm NASANI từ Excel."
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Chỉ xử lý N sản phẩm đầu tiên (dùng cho chạy thử có giới hạn).",
+    )
+    arguments = parser.parse_args()
+    if arguments.limit is not None and arguments.limit < 1:
+        parser.error("--limit phải lớn hơn 0.")
     try:
-        main()
+        main(limit=arguments.limit)
     except KeyboardInterrupt:
         print("\nDa dung theo yeu cau.")
     except Exception as error:
